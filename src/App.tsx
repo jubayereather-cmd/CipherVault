@@ -11,6 +11,7 @@ import {
   LogOut,
   Moon,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
   SlidersHorizontal,
@@ -28,6 +29,13 @@ import { SecurityPanel } from './components/SecurityPanel';
 import { VaultAuthScreen } from './components/VaultAuthScreen';
 import { useAuth } from './contexts/AuthContext';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { useServiceWorker } from './hooks/useServiceWorker';
+import {
+  clearPendingCloudSync,
+  getPendingCloudSync,
+  queuePendingCloudSync,
+  subscribeSwMessages,
+} from './lib/swClient';
 import {
   fetchCloudVault,
   pushCloudVault,
@@ -95,6 +103,16 @@ export default function App() {
     signOutUser,
   } = useAuth();
   const isOnline = useOnlineStatus();
+  const {
+    swState,
+    updateAvailable,
+    checkingUpdate,
+    capabilities: swCapabilities,
+    checkForUpdates: handleCheckSwUpdates,
+    applyUpdate: handleApplySwUpdate,
+    enableNotifications: handleEnableNotifications,
+    sendTestAlert: handleSendTestNotification,
+  } = useServiceWorker();
   const [theme, setTheme] = useState<'dark' | 'light'>(() => loadThemePreference());
   const [envelope, setEnvelope] = useState<EncryptedVaultEnvelope | null>(() => loadStoredEnvelope());
   const [lockout, setLockout] = useState<LockoutState>(() => loadLockoutState());
@@ -103,6 +121,7 @@ export default function App() {
   const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>('idle');
   const [cloudRecord, setCloudRecord] = useState<CloudVaultRecord | null>(null);
   const [cloudError, setCloudError] = useState<string | null>(null);
+  const [pendingSyncCount, setPendingSyncCount] = useState<number | null>(null);
   const [privacyShielded, setPrivacyShielded] = useState(false);
 
   const [payload, setPayload] = useState<VaultPayload | null>(null);
@@ -172,10 +191,19 @@ export default function App() {
   const syncEnvelopeToCloud = useCallback(
     async (env: EncryptedVaultEnvelope, accountCount: number): Promise<boolean> => {
       if (!user || env.version !== 2) return false;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        await queuePendingCloudSync(accountCount);
+        setPendingSyncCount(accountCount);
+        setCloudSyncState('idle');
+        setCloudError('Offline — encrypted change queued for Background Sync.');
+        return false;
+      }
       setCloudSyncState('syncing');
       setCloudError(null);
       try {
         const syncedAt = await pushCloudVault(user, env, accountCount);
+        await clearPendingCloudSync();
+        setPendingSyncCount(null);
         setCloudRecord({
           envelope: env,
           accountCount,
@@ -184,17 +212,100 @@ export default function App() {
         setCloudSyncState('synced');
         return true;
       } catch (err) {
+        await queuePendingCloudSync(accountCount);
+        setPendingSyncCount(accountCount);
         setCloudSyncState('error');
         setCloudError(
           err instanceof Error && !err.message.startsWith('{')
             ? err.message
-            : 'Cloud sync failed. Your changes remain safely saved on this device.'
+            : 'Cloud sync queued. Changes remain safely saved on this device.'
         );
         return false;
       }
     },
     [user]
   );
+
+  const flushPendingCloudSync = useCallback(async () => {
+    if (!user || !envelopeRef.current || envelopeRef.current.version !== 2) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    const pending = await getPendingCloudSync();
+    if (!pending) {
+      setPendingSyncCount(null);
+      return;
+    }
+    const ok = await syncEnvelopeToCloud(envelopeRef.current, pending.accountCount);
+    if (ok) {
+      showToast('Queued offline changes synced to your encrypted cloud vault.');
+    }
+  }, [syncEnvelopeToCloud, user, showToast]);
+
+  // Load any pending offline sync marker on mount
+  useEffect(() => {
+    let active = true;
+    void getPendingCloudSync().then((record) => {
+      if (active) setPendingSyncCount(record ? record.accountCount : null);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Replay queued encrypted cloud sync when Background Sync or online event fires
+  useEffect(() => {
+    if (isOnline && pendingSyncCount !== null && user) {
+      void flushPendingCloudSync();
+    }
+  }, [isOnline, pendingSyncCount, user, flushPendingCloudSync]);
+
+  // Listen to Service Worker messages (Background Sync triggers & notification navigation)
+  useEffect(() => {
+    const applyRouteUrl = (rawUrl: string) => {
+      try {
+        const parsed = new URL(rawUrl, window.location.origin);
+        const tab = parsed.searchParams.get('tab');
+        if (tab === 'backups' || tab === 'security' || tab === 'accounts') {
+          setActiveView(tab);
+        }
+        if (parsed.searchParams.get('action') === 'add' && payload) {
+          setEditingAccount(null);
+          setModalOpen(true);
+        }
+      } catch {
+        // Ignore invalid message URLs
+      }
+    };
+
+    return subscribeSwMessages({
+      onBackgroundSync: () => {
+        void flushPendingCloudSync();
+      },
+      onNavigate: (url) => {
+        applyRouteUrl(url);
+      },
+    });
+  }, [flushPendingCloudSync, payload]);
+
+  // Honor Web App Manifest shortcuts when launching with ?tab= or ?action=add
+  const shortcutHandledRef = useRef(false);
+  useEffect(() => {
+    if (!payload || shortcutHandledRef.current) return;
+    shortcutHandledRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get('tab');
+    const action = params.get('action');
+    if (tab === 'backups' || tab === 'security' || tab === 'accounts') {
+      setActiveView(tab);
+    }
+    if (action === 'add') {
+      setActiveView('accounts');
+      setEditingAccount(null);
+      setModalOpen(true);
+    }
+    if (tab || action) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, [payload]);
 
   // One-time cloud check whenever the signed-in Google user changes
   useEffect(() => {
@@ -803,7 +914,22 @@ export default function App() {
   const offlineBanner = !isOnline ? (
     <div className="fixed top-2 left-1/2 -translate-x-1/2 z-50 px-3 py-1.5 rounded-lg bg-[#c88a2e] text-[#0a0d0c] text-[11px] font-semibold inline-flex items-center gap-1.5 shadow-md">
       <WifiOff className="w-3.5 h-3.5" />
-      <span>Offline mode — all codes continue working locally</span>
+      <span>
+        Offline mode — codes work locally
+        {pendingSyncCount !== null ? ' · sync queued' : ''}
+      </span>
+    </div>
+  ) : updateAvailable ? (
+    <div className="fixed top-2 left-1/2 -translate-x-1/2 z-50 px-3 py-1.5 rounded-lg bg-[#111614] border border-[#c88a2e]/70 text-[#f4f2ec] text-[11px] font-medium inline-flex items-center gap-2.5 shadow-md">
+      <span>Update ready for CipherVault.</span>
+      <button
+        type="button"
+        onClick={() => void handleApplySwUpdate()}
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#c88a2e] text-[#0a0d0c] font-semibold cursor-pointer"
+      >
+        <RefreshCw className="w-3 h-3" />
+        <span>Reload</span>
+      </button>
     </div>
   ) : null;
 
@@ -1039,6 +1165,17 @@ export default function App() {
               onUpdateSettings={handleUpdateSettings}
               onChangeMasterPassword={handleChangeMasterPassword}
               onWipeVault={handleResetVault}
+              isOnline={isOnline}
+              swState={swState}
+              swCapabilities={swCapabilities}
+              checkingUpdate={checkingUpdate}
+              pendingSyncCount={pendingSyncCount}
+              hasCloudAccount={Boolean(user)}
+              onCheckForUpdates={handleCheckSwUpdates}
+              onApplyUpdate={handleApplySwUpdate}
+              onEnableNotifications={handleEnableNotifications}
+              onSendTestNotification={handleSendTestNotification}
+              onFlushPendingSync={flushPendingCloudSync}
             />
           ) : (
             <div className="space-y-4">

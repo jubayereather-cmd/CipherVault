@@ -1,6 +1,16 @@
 import { useState } from 'react';
-import { AlertTriangle, CheckCircle2, KeyRound, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  Bell,
+  CheckCircle2,
+  KeyRound,
+  RefreshCw,
+  Trash2,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
 import { evaluatePasswordStrength } from '../lib/crypto';
+import type { SwCapabilities, SwLifecycleState } from '../lib/swClient';
 import type { SecuritySettings } from '../types/vault';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -11,6 +21,17 @@ interface SecurityPanelProps {
   onUpdateSettings: (next: SecuritySettings) => Promise<void>;
   onChangeMasterPassword: (currentPassword: string, newPassword: string) => Promise<void>;
   onWipeVault: () => void;
+  isOnline: boolean;
+  swState: SwLifecycleState;
+  swCapabilities: SwCapabilities;
+  checkingUpdate: boolean;
+  pendingSyncCount: number | null;
+  hasCloudAccount: boolean;
+  onCheckForUpdates: () => Promise<'updated' | 'up-to-date' | 'unsupported'>;
+  onApplyUpdate: () => Promise<void>;
+  onEnableNotifications: () => Promise<NotificationPermission | 'unsupported'>;
+  onSendTestNotification: () => Promise<boolean>;
+  onFlushPendingSync: () => Promise<void>;
 }
 
 export function SecurityPanel({
@@ -20,6 +41,17 @@ export function SecurityPanel({
   onUpdateSettings,
   onChangeMasterPassword,
   onWipeVault,
+  isOnline,
+  swState,
+  swCapabilities,
+  checkingUpdate,
+  pendingSyncCount,
+  hasCloudAccount,
+  onCheckForUpdates,
+  onApplyUpdate,
+  onEnableNotifications,
+  onSendTestNotification,
+  onFlushPendingSync,
 }: SecurityPanelProps) {
   const [currentPw, setCurrentPw] = useState('');
   const [newPw, setNewPw] = useState('');
@@ -30,8 +62,62 @@ export function SecurityPanel({
 
   const [wipeConfirmText, setWipeConfirmText] = useState('');
   const [wipeError, setWipeError] = useState<string | null>(null);
+  const [swNotice, setSwNotice] = useState<string | null>(null);
+  const [notifBusy, setNotifBusy] = useState(false);
 
   const strength = evaluatePasswordStrength(newPw);
+
+  const swStateLabel: Record<SwLifecycleState, string> = {
+    unsupported: 'Not supported',
+    installing: 'Registering…',
+    active: 'Active (offline ready)',
+    'update-ready': 'Update ready',
+    error: 'Registration failed',
+  };
+
+  async function handleCheckUpdates() {
+    setSwNotice(null);
+    const result = await onCheckForUpdates();
+    if (result === 'updated') {
+      setSwNotice('A new version is ready. Click Reload to update.');
+    } else if (result === 'up-to-date') {
+      setSwNotice('CipherVault is up to date.');
+    } else {
+      setSwNotice('Service Worker is not active in this browser session.');
+    }
+  }
+
+  async function handleEnableAlerts() {
+    setSwNotice(null);
+    setNotifBusy(true);
+    try {
+      const perm = await onEnableNotifications();
+      if (perm === 'granted') {
+        setSwNotice('Notifications enabled. You can send a test alert below.');
+      } else if (perm === 'denied') {
+        setSwNotice('Notifications are blocked in your browser settings.');
+      } else if (perm === 'unsupported') {
+        setSwNotice('This browser does not support notifications.');
+      }
+    } finally {
+      setNotifBusy(false);
+    }
+  }
+
+  async function handleTestAlert() {
+    setSwNotice(null);
+    setNotifBusy(true);
+    try {
+      const ok = await onSendTestNotification();
+      setSwNotice(
+        ok
+          ? 'Test notification sent via the Service Worker.'
+          : 'Could not display notification. Check browser permissions.'
+      );
+    } finally {
+      setNotifBusy(false);
+    }
+  }
 
   async function handlePasswordChange(e: React.FormEvent) {
     e.preventDefault();
@@ -218,6 +304,118 @@ export function SecurityPanel({
           <span className="font-mono text-[#141917] dark:text-[#f4f2ec] tabular-nums">
             AES-256-GCM · PBKDF2 ({iterations.toLocaleString()})
           </span>
+        </div>
+      </div>
+
+      <div className="bg-white dark:bg-[#111614] border border-[#dedcd3] dark:border-[#222d28] rounded-xl divide-y divide-[#eceae3] dark:divide-[#1c2521]">
+        <div className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-medium">Offline Service Worker &amp; Sync</p>
+            <p className="text-[11px] text-[#6c7670] dark:text-[#98a39d]">
+              Intercepts requests for offline launch and queues encrypted cloud sync until online.
+            </p>
+          </div>
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#515a55] dark:text-[#d0d6d2]">
+            {isOnline ? (
+              <Wifi className="w-3.5 h-3.5 text-[#1f9d6b]" />
+            ) : (
+              <WifiOff className="w-3.5 h-3.5 text-[#c88a2e]" />
+            )}
+            <span>{isOnline ? 'Online' : 'Offline'}</span>
+          </span>
+        </div>
+
+        <div className="px-5 py-3 grid grid-cols-1 sm:grid-cols-3 gap-3 text-[11px]">
+          <div className="space-y-0.5">
+            <p className="text-[#6c7670] dark:text-[#98a39d]">Service Worker</p>
+            <p className="font-medium text-[#141917] dark:text-[#f4f2ec]">
+              {swStateLabel[swState]}
+            </p>
+          </div>
+          <div className="space-y-0.5">
+            <p className="text-[#6c7670] dark:text-[#98a39d]">Background Sync</p>
+            <p className="font-medium text-[#141917] dark:text-[#f4f2ec]">
+              {pendingSyncCount !== null
+                ? `Queued (${pendingSyncCount} accounts)`
+                : swCapabilities.backgroundSyncSupported
+                  ? 'Supported · Idle'
+                  : 'Online fallback ready'}
+            </p>
+          </div>
+          <div className="space-y-0.5">
+            <p className="text-[#6c7670] dark:text-[#98a39d]">Push &amp; Alerts</p>
+            <p className="font-medium text-[#141917] dark:text-[#f4f2ec] capitalize">
+              {swCapabilities.notificationPermission}
+            </p>
+          </div>
+        </div>
+
+        <div className="px-5 py-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {swState === 'update-ready' ? (
+              <button
+                type="button"
+                onClick={() => void onApplyUpdate()}
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[#c88a2e] hover:bg-[#b57b24] text-[#0a0d0c] text-xs font-semibold cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Reload to update</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleCheckUpdates()}
+                disabled={checkingUpdate || swState === 'unsupported'}
+                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-[#dedcd3] dark:border-[#26322d] hover:border-[#c88a2e] disabled:opacity-50 text-xs font-medium cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                <span>{checkingUpdate ? 'Checking…' : 'Check for updates'}</span>
+              </button>
+            )}
+
+            {hasCloudAccount && pendingSyncCount !== null && isOnline && (
+              <button
+                type="button"
+                onClick={() => void onFlushPendingSync()}
+                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-[#c88a2e]/50 bg-[#c88a2e]/10 text-[#9c691c] dark:text-[#e3b05d] text-xs font-medium cursor-pointer"
+              >
+                <Wifi className="w-3.5 h-3.5" />
+                <span>Sync queued changes</span>
+              </button>
+            )}
+
+            {swCapabilities.notificationsSupported &&
+              swCapabilities.notificationPermission !== 'granted' && (
+                <button
+                  type="button"
+                  onClick={() => void handleEnableAlerts()}
+                  disabled={notifBusy || swCapabilities.notificationPermission === 'denied'}
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-[#dedcd3] dark:border-[#26322d] hover:border-[#c88a2e] disabled:opacity-50 text-xs font-medium cursor-pointer"
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  <span>Enable notifications</span>
+                </button>
+              )}
+
+            {swCapabilities.notificationPermission === 'granted' && (
+              <button
+                type="button"
+                onClick={() => void handleTestAlert()}
+                disabled={notifBusy}
+                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-[#dedcd3] dark:border-[#26322d] hover:border-[#c88a2e] disabled:opacity-50 text-xs font-medium cursor-pointer"
+              >
+                <Bell className="w-3.5 h-3.5" />
+                <span>Send test alert</span>
+              </button>
+            )}
+          </div>
+
+          {swNotice && (
+            <p className="text-[11px] text-[#515a55] dark:text-[#a4aca7]">{swNotice}</p>
+          )}
+          <p className="text-[10px] text-[#6c7670] dark:text-[#848f88]">
+            Cloud auth tokens and Firestore API traffic bypass Service Worker caching completely.
+          </p>
         </div>
       </div>
 
