@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { registerSW } from 'virtual:pwa-register';
 import {
   applyWaitingSwUpdate,
   checkForSwUpdate,
@@ -30,49 +29,76 @@ export function useServiceWorker() {
     }
 
     let cancelled = false;
+    let trackedRegistration: ServiceWorkerRegistration | null = null;
+    let trackedInstalling: ServiceWorker | null = null;
 
-    const updateSW = registerSW({
-      immediate: true,
-      onNeedRefresh() {
-        if (cancelled) return;
-        setUpdateAvailable(true);
-        setSwState('update-ready');
-      },
-      onOfflineReady() {
-        if (cancelled) return;
-        setOfflineReady(true);
-        setSwState('active');
-      },
-      onRegisteredSW(_swUrl, registration) {
-        if (cancelled) return;
-        if (registration?.waiting) {
+    const handleInstallingState = () => {
+      if (cancelled || !trackedInstalling) return;
+      if (trackedInstalling.state === 'installed') {
+        if (navigator.serviceWorker.controller) {
           setUpdateAvailable(true);
           setSwState('update-ready');
         } else {
+          setOfflineReady(true);
           setSwState('active');
         }
-        setCapabilities(getSwCapabilities());
-      },
-      onRegisterError() {
-        if (cancelled) return;
-        setSwState('error');
-      },
-    });
+      }
+    };
 
-    // Expose controllerchange listener for smooth update reload
+    const handleUpdateFound = () => {
+      if (!trackedRegistration || cancelled) return;
+      const nextWorker = trackedRegistration.installing;
+      if (!nextWorker) return;
+      if (trackedInstalling) {
+        trackedInstalling.removeEventListener('statechange', handleInstallingState);
+      }
+      trackedInstalling = nextWorker;
+      nextWorker.addEventListener('statechange', handleInstallingState);
+    };
+
     const handleControllerChange = () => {
       if (!cancelled) {
         setUpdateAvailable(false);
         setSwState('active');
       }
     };
+
     navigator.serviceWorker.addEventListener(
       'controllerchange',
       handleControllerChange
     );
 
-    // Keep ref referenced cleanly so TypeScript doesn't warn on unused
-    void updateSW;
+    const monitorRegistration = (registration: ServiceWorkerRegistration) => {
+      if (cancelled) return;
+      trackedRegistration = registration;
+      if (registration.waiting) {
+        setUpdateAvailable(true);
+        setSwState('update-ready');
+      } else if (registration.active) {
+        setOfflineReady(true);
+        setSwState('active');
+      } else {
+        setSwState('installing');
+      }
+      registration.addEventListener('updatefound', handleUpdateFound);
+      setCapabilities(getSwCapabilities());
+    };
+
+    navigator.serviceWorker
+      .getRegistration('/')
+      .then((existing) => {
+        if (cancelled) return;
+        if (existing) {
+          monitorRegistration(existing);
+          return;
+        }
+        return navigator.serviceWorker
+          .register('/sw.js', { scope: '/' })
+          .then(monitorRegistration);
+      })
+      .catch(() => {
+        if (!cancelled) setSwState('error');
+      });
 
     return () => {
       cancelled = true;
@@ -80,6 +106,12 @@ export function useServiceWorker() {
         'controllerchange',
         handleControllerChange
       );
+      if (trackedRegistration) {
+        trackedRegistration.removeEventListener('updatefound', handleUpdateFound);
+      }
+      if (trackedInstalling) {
+        trackedInstalling.removeEventListener('statechange', handleInstallingState);
+      }
     };
   }, []);
 

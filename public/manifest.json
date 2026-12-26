@@ -1,0 +1,77 @@
+{
+  "id": "/",
+  "name": "Cipher Vault",
+  "short_name": "CipherVault",
+  "description": "A secure password and data vault web application.",
+  "lang": "en",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#000000",
+  "background_color": "#000000",
+  "categories": ["security", "utilities", "productivity"],
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Add 2FA Account",
+      "short_name": "Add Account",
+      "description": "Open Cipher Vault and add or scan a new 2FA account.",
+      "url": "/?action=add",
+      "icons": [
+        {
+          "src": "/pwa-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Backups & Recovery",
+      "short_name": "Backups",
+      "description": "Manage encrypted backups, recovery phrases, and cloud sync.",
+      "url": "/?tab=backups",
+      "icons": [
+        {
+          "src": "/pwa-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Security & Offline",
+      "short_name": "Security",
+      "description": "Adjust auto-lock, notifications, and offline sync settings.",
+      "url": "/?tab=security",
+      "icons": [
+        {
+          "src": "/pwa-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ]
+}
