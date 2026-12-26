@@ -1,0 +1,175 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile isolated to the authenticated owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Verified email address from Google Sign-In."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "User display name from Google Sign-In."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional profile avatar URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": ["uid", "email", "displayName", "photoURL", "createdAt", "updatedAt"]
+    },
+    "KeyWrapBlock": {
+      "title": "KeyWrapBlock",
+      "description": "PBKDF2-SHA256 + AES-256-GCM wrapped data encryption key block.",
+      "type": "object",
+      "properties": {
+        "kdf": {
+          "type": "string",
+          "enum": ["PBKDF2-SHA256"],
+          "description": "Key derivation function."
+        },
+        "iterations": {
+          "type": "integer",
+          "description": "PBKDF2 iteration count."
+        },
+        "salt": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "description": "Base64-encoded random salt."
+        },
+        "iv": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 64,
+          "description": "Base64-encoded random GCM IV."
+        },
+        "wrappedKey": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 256,
+          "description": "Base64-encoded AES-GCM wrapped DEK."
+        }
+      },
+      "required": ["kdf", "iterations", "salt", "iv", "wrappedKey"]
+    },
+    "EncryptedVault": {
+      "title": "EncryptedVault",
+      "description": "Zero-knowledge encrypted CipherVault v2 envelope synced for the owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the vault owner."
+        },
+        "format": {
+          "type": "string",
+          "enum": ["ciphervault-e2ee"],
+          "description": "Vault envelope format identifier."
+        },
+        "version": {
+          "type": "integer",
+          "enum": [2],
+          "description": "Envelope schema version."
+        },
+        "cipher": {
+          "type": "string",
+          "enum": ["AES-256-GCM"],
+          "description": "Symmetric encryption algorithm."
+        },
+        "passwordWrap": {
+          "type": "object",
+          "$ref": "#/entities/KeyWrapBlock",
+          "description": "DEK wrapped with the user's master password."
+        },
+        "recoveryWrap": {
+          "type": "object",
+          "$ref": "#/entities/KeyWrapBlock",
+          "description": "DEK wrapped with the user's Emergency Recovery Key."
+        },
+        "iv": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 64,
+          "description": "Base64-encoded AES-GCM payload IV."
+        },
+        "ciphertext": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 850000,
+          "description": "Base64-encoded AES-256-GCM ciphertext containing the vault payload."
+        },
+        "accountCount": {
+          "type": "integer",
+          "description": "Non-sensitive count of TOTP accounts inside the encrypted payload."
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40,
+          "description": "Client ISO-8601 timestamp for cross-device sync comparison."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the cloud vault was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the cloud vault was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "format",
+        "version",
+        "cipher",
+        "passwordWrap",
+        "recoveryWrap",
+        "iv",
+        "ciphertext",
+        "accountCount",
+        "clientUpdatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private owner-only user profile created upon Google Sign-In."
+    },
+    "/users/{userId}/vaults/{vaultId}": {
+      "schema": { "$ref": "#/entities/EncryptedVault" },
+      "description": "Owner-only zero-knowledge encrypted TOTP vault envelope (vaultId is 'primary')."
+    }
+  }
+}

@@ -1,0 +1,147 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // === Global Hardened Primitives ===
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // === Entity Validation Blueprints ===
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.photoURL is string && data.photoURL.size() <= 512
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidKeyWrapBlock(block) {
+      return block is map
+        && block.keys().hasAll(['kdf', 'iterations', 'salt', 'iv', 'wrappedKey'])
+        && block.keys().hasOnly(['kdf', 'iterations', 'salt', 'iv', 'wrappedKey'])
+        && block.kdf is string && block.kdf == 'PBKDF2-SHA256'
+        && block.iterations is int && block.iterations >= 100000 && block.iterations <= 2000000
+        && block.salt is string && block.salt.size() >= 16 && block.salt.size() <= 128
+        && block.iv is string && block.iv.size() >= 12 && block.iv.size() <= 64
+        && block.wrappedKey is string && block.wrappedKey.size() >= 32 && block.wrappedKey.size() <= 256;
+    }
+
+    function isValidEncryptedVault(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'format', 'version', 'cipher',
+          'passwordWrap', 'recoveryWrap', 'iv', 'ciphertext',
+          'accountCount', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'format', 'version', 'cipher',
+          'passwordWrap', 'recoveryWrap', 'iv', 'ciphertext',
+          'accountCount', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.format is string && data.format == 'ciphervault-e2ee'
+        && data.version is int && data.version == 2
+        && data.cipher is string && data.cipher == 'AES-256-GCM'
+        && isValidKeyWrapBlock(data.passwordWrap)
+        && isValidKeyWrapBlock(data.recoveryWrap)
+        && data.iv is string && data.iv.size() >= 12 && data.iv.size() <= 64
+        && data.ciphertext is string && data.ciphertext.size() >= 24 && data.ciphertext.size() <= 850000
+        && data.accountCount is int && data.accountCount >= 0 && data.accountCount <= 2000
+        && data.clientUpdatedAt is string && data.clientUpdatedAt.size() >= 10 && data.clientUpdatedAt.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // === Private User Profiles ===
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'updatedAt']);
+
+      allow delete: if isVerified() && isValidId(userId) && isOwner(userId);
+
+      // === Zero-Knowledge Encrypted Vaults (Subcollection) ===
+      match /vaults/{vaultId} {
+        allow get: if isValidId(userId) && isValidId(vaultId) && isOwner(userId) && vaultId == 'primary';
+        allow list: if false;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(vaultId)
+          && vaultId == 'primary'
+          && isOwner(userId)
+          && isValidEncryptedVault(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(vaultId)
+          && vaultId == 'primary'
+          && isOwner(userId)
+          && isValidEncryptedVault(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'passwordWrap', 'recoveryWrap', 'iv', 'ciphertext',
+            'accountCount', 'clientUpdatedAt', 'updatedAt'
+          ]);
+
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidId(vaultId)
+          && vaultId == 'primary'
+          && isOwner(userId);
+      }
+    }
+  }
+}

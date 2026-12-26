@@ -1,0 +1,6 @@
+{
+  "name": "CipherVault",
+  "description": "Personal offline-first two-factor authentication vault with client-side AES-256-GCM encryption, PBKDF2 key derivation, and encrypted backups.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
